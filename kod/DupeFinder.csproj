@@ -7,7 +7,7 @@
     <AssemblyName>DupeFinder</AssemblyName>
     <RootNamespace>DupeFinder</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>1.22.0</Version>
+    <Version>1.23.0</Version>
     <DebugType>none</DebugType>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>

@@ -111,7 +111,10 @@ namespace DupeFinder
         }
 
         /// <summary>Okno z pytaniem w kolorach programu. Przycisk Anuluj ma tekst z ostatniej pozycji.</summary>
-        public static DialogResult Ask(IWin32Window owner, string title, string text, params (string Text, DialogResult Result)[] buttons)
+        public static DialogResult Ask(IWin32Window owner, string title, string text, params (string Text, DialogResult Result)[] buttons) => Ask(owner, null, title, text, buttons);
+
+        /// <summary>near: kliknięty przycisk. Okno staje tuż nad nim, pierwszym przyciskiem na wprost, żeby nie wozić myszy przez ekran.</summary>
+        public static DialogResult Ask(IWin32Window owner, Control near, string title, string text, params (string Text, DialogResult Result)[] buttons)
         {
             using (var f = new Form
             {
@@ -131,11 +134,23 @@ namespace DupeFinder
                 f.CancelButton = f.AcceptButton = last;
                 f.ActiveControl = last;   // Enter nie może przypadkiem usunąć plików
                 Apply(f);
+                if (near != null) f.Load += (s, e) =>
+                {
+                    var from = near.RectangleToScreen(near.ClientRectangle);
+                    var first = row.Controls[0];
+                    var to = first.RectangleToScreen(first.ClientRectangle);
+                    var screen = Screen.FromRectangle(from).WorkingArea;
+                    int x = f.Left + (from.Left + from.Right - to.Left - to.Right) / 2, y = from.Top - 6 * scale / 96 - f.Height;
+                    f.Location = new Point(Math.Max(screen.Left, Math.Min(x, screen.Right - f.Width)), Math.Max(screen.Top, Math.Min(y, screen.Bottom - f.Height)));
+                    // Przy brzegu ekranu okno nie może stanąć na wprost, więc przesuwają się w nim same przyciski
+                    int missing = x - f.Left, free = body.DisplayRectangle.Width - row.Width;
+                    if (missing > 0 && free > 0) row.Margin = new Padding(Math.Min(missing, free), row.Margin.Top, 0, 0);
+                };
                 return f.ShowDialog(owner);
             }
         }
 
-        public static void Tell(IWin32Window owner, string title, string text) => Ask(owner, title, text, ("OK", DialogResult.OK));
+        public static void Tell(IWin32Window owner, string title, string text, Control near = null) => Ask(owner, near, title, text, ("OK", DialogResult.OK));
     }
 
     /// <summary>Pasek postępu w ciemnych kolorach.</summary>

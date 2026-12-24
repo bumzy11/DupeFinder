@@ -151,7 +151,7 @@ namespace DupeFinder
             _keepNewest.Click += (s, e) => MarkCopies(g => g.Files.Last());
             _clear.Click += (s, e) => { foreach (var r in _rows) r.File.Marked = false; MarksChanged(); };
             _csv.Click += (s, e) => ExportCsv();
-            _delete.Click += (s, e) => DeleteMarked(this);
+            _delete.Click += (s, e) => DeleteMarked(this, _delete);
             _view.Click += (s, e) => SwitchView();
             _load.Click += (s, e) => LoadCsv();
             _resume.Click += (s, e) => Resume();
@@ -1178,13 +1178,13 @@ namespace DupeFinder
         }
 
         /// <summary>Przenosi zaznaczone do Kosza; only: tylko te z podanych, null: wszystkie.</summary>
-        internal void DeleteMarked(Form owner, HashSet<FileEntry> only = null)
+        internal void DeleteMarked(Form owner, Control button, HashSet<FileEntry> only = null)
         {
             if (Busy) return;
             try { _protection.Load(); }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
-                Dark.Tell(owner, Text, "Nic nie usuwam, bo nie mogę odczytać listy plików „Nie ruszaj”.\n\n" + ex.Message);
+                Dark.Tell(owner, Text, "Nic nie usuwam, bo nie mogę odczytać listy plików „Nie ruszaj”.\n\n" + ex.Message, button);
                 return;
             }
             ApplyProtection(_groups);
@@ -1199,7 +1199,7 @@ namespace DupeFinder
             int noBin = 0;
             if (waiting.Count == 0)
             {
-                if (Dark.Ask(owner, Text, $"Przenieść zaznaczone pliki do Kosza?\n\nLiczba plików: {Count(ready)}. Każdy ma kopię, która zostaje i jest identyczna w całości.{BinNote(ready)}",
+                if (Dark.Ask(owner, button, Text, $"Przenieść zaznaczone pliki do Kosza?\n\nLiczba plików: {Count(ready)}. Każdy ma kopię, która zostaje i jest identyczna w całości.{BinNote(ready)}",
                     ("Przenieś do Kosza", DialogResult.OK), ("Anuluj", DialogResult.Cancel)) != DialogResult.OK) return;
             }
             else
@@ -1230,7 +1230,7 @@ namespace DupeFinder
                 if (fit.Count > 0) buttons.Add(($"Przenieś bez dokładnego porównania ({fit.Count:N0})", DialogResult.No));
                 if (ready.Count > 0) buttons.Add(($"Tylko porównane dokładnie ({ready.Count:N0})", DialogResult.OK));
                 buttons.Add(("Anuluj", DialogResult.Cancel));
-                var answer = Dark.Ask(owner, Text, text, buttons.ToArray());
+                var answer = Dark.Ask(owner, button, Text, text, buttons.ToArray());
                 if (answer == DialogResult.No)
                 {
                     quick = new HashSet<FileEntry>(fit.Select(r => r.File));
@@ -1274,7 +1274,7 @@ namespace DupeFinder
                 UpdateFolders();
                 if (refused.Count > 0)
                     Dark.Tell(owner, Text, $"Te pliki zostały na miejscu ({refused.Count:N0}), bo nie dało się potwierdzić, że można je bezpiecznie usunąć:\n\n" +
-                        string.Join("\n", refused.Take(15)) + (refused.Count > 15 ? "\n..." : ""));
+                        string.Join("\n", refused.Take(15)) + (refused.Count > 15 ? "\n..." : ""), button);
             });
         }
 

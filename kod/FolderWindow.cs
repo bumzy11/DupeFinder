@@ -74,7 +74,7 @@ namespace DupeFinder
                 if (_main.Locked) return;
                 _canvas.Clear();
             };
-            _delete.Click += (s, e) => _main.DeleteMarked(this, new HashSet<FileEntry>(_canvas.Files));
+            _delete.Click += (s, e) => _main.DeleteMarked(this, _delete, new HashSet<FileEntry>(_canvas.Files));
             _tips.SetToolTip(_all, "Robi raz miniatury wszystkich filmów z listy, gdy dyski są wolne. Potem każdy zestaw pokazuje się od razu.");
             _all.Click += (s, e) => { GridThumbs.All = !GridThumbs.All; ShowAll(); };
             _allTick.Tick += (s, e) => ShowAll();
