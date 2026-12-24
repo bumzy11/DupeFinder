@@ -199,10 +199,38 @@ namespace DupeFinder
         }
 
         /// <summary>Robi miniaturę z zawartości pliku.</summary>
-        internal static Bitmap Make(string path, bool smallest = false)
+        internal static Bitmap Make(string path) => FromFrame(path, KeyFrame.Read(path)) ?? FromWindows(path);
+
+        /// <summary>Miniatura z wczytanej już klatki. Null, gdy nie da się jej rozkodować albo nic na niej nie widać.</summary>
+        internal static Bitmap FromFrame(string path, KeyFrame frame)
         {
-            var image = Embedded.Find(path, smallest ? 100 : 200) ?? Get(path, Size, ThumbnailOnly | BiggerOk);
+            var image = Decoder.Decode(frame, Size);
+            if (image == null) return null;
+            if (!Blank(image)) return Keep(path, image);
+            image.Dispose();
+            return null;
+        }
+
+        /// <summary>Miniatura zrobiona przez Windows. Wolna, bo Windows robi je prawie po jednej, ale umie więcej formatów.</summary>
+        internal static Bitmap FromWindows(string path)
+        {
+            var image = Get(path, Size, ThumbnailOnly | BiggerOk);
             return image == null ? null : Keep(path, image);
+        }
+
+        /// <summary>Czy obraz jest prawie jednolity, na przykład czarny początek filmu.</summary>
+        static bool Blank(Bitmap image)
+        {
+            int min = 255, max = 0;
+            for (int y = 0; y < 12; y++)
+                for (int x = 0; x < 16; x++)
+                {
+                    var c = image.GetPixel((2 * x + 1) * image.Width / 32, (2 * y + 1) * image.Height / 24);
+                    int light = (c.R * 3 + c.G * 6 + c.B) / 10;
+                    min = Math.Min(min, light);
+                    max = Math.Max(max, light);
+                }
+            return max - min < 12;
         }
 
         /// <summary>Zmniejsza do Size i zapamiętuje.</summary>

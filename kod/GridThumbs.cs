@@ -11,7 +11,8 @@ namespace DupeFinder
     static class GridThumbs
     {
         public const int SmallHeight = 48;
-        const int PerDisk = 2;   // tyle filmów naraz czytanych z jednego dysku, więcej tylko szarpie głowicą
+/// <summary>Tyle filmów naraz czytanych z jednego dysku. Talerzowy przy dwóch tylko szarpie głowicą. Dekodowanie już się tu nie liczy.</summary>
+        static int PerDisk(string path) => ThumbStore.OnSsd(path) ? 6 : 1;
 
         sealed class Store
         {
@@ -31,6 +32,7 @@ namespace DupeFinder
         static readonly object Lock = new object();
         static readonly Store Small = new Store(8000), Large = new Store(800);
         static readonly HashSet<string> None = new HashSet<string>(StringComparer.OrdinalIgnoreCase), Making = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static readonly HashSet<string> Odd = new HashSet<string>(StringComparer.OrdinalIgnoreCase);   // tych sami nie umiemy, robi je Windows
         static readonly LinkedList<string> Quick = new LinkedList<string>(), Slow = new LinkedList<string>();
         // Na zapas: Near trafiają do pamięci, Far, na życzenie, tylko na dysk systemowy i gdy nic innego nie czyta filmów
         static readonly LinkedList<string> Near = new LinkedList<string>();
@@ -92,7 +94,7 @@ namespace DupeFinder
                 if (_started) return;
                 _started = true;
             }
-            for (int i = 0; i < 16; i++)   // wystarcza na 7 dysków naraz
+            for (int i = 0; i < 2 + Math.Max(14, Environment.ProcessorCount); i++)   // tyle filmów naraz się dekoduje
             {
                 bool quickOnly = i < 2;
                 var t = new Thread(() => Work(quickOnly)) { IsBackground = true };
@@ -111,7 +113,7 @@ namespace DupeFinder
         {
             for (var n = list.First; n != null; n = n.Next)
             {
-                if (Making.Contains(n.Value) || slow && Reading.TryGetValue(ThumbStore.Disk(n.Value), out int busy) && busy >= PerDisk) continue;
+                if (Making.Contains(n.Value) || slow && Reading.TryGetValue(ThumbStore.Disk(n.Value), out int busy) && busy >= PerDisk(n.Value)) continue;
                 list.Remove(n);
                 return n.Value;
             }
@@ -122,7 +124,7 @@ namespace DupeFinder
         {
             foreach (var p in Far)
             {
-                if (Reading.TryGetValue(p.Key, out int busy) && busy >= PerDisk) continue;
+                if (p.Value.Count == 0 || Reading.TryGetValue(p.Key, out int busy) && busy >= PerDisk(p.Value.Peek())) continue;
                 while (p.Value.Count > 0)
                 {
                     var path = p.Value.Dequeue();
@@ -137,7 +139,7 @@ namespace DupeFinder
             for (;;)
             {
                 string path, disk = null;
-                bool quick, large, ahead = false, far = false;
+                bool quick, large, odd = false, ahead = false, far = false;
                 lock (Lock)
                 {
                     for (;;)
@@ -161,6 +163,7 @@ namespace DupeFinder
                     Making.Add(path);
                     if (!quick)
                     {
+                        odd = Odd.Contains(path);
                         disk = ThumbStore.Disk(path);
                         Reading.TryGetValue(disk, out int n);
                         Reading[disk] = n + 1;
@@ -170,7 +173,18 @@ namespace DupeFinder
                 Bitmap image = null, small = null;
                 try
                 {
-                    image = quick ? Thumbnails.Cached(path, !large) : ahead ? Thumbnails.Cached(path, true) ?? Thumbnails.Make(path, true) : Thumbnails.Make(path, !large);
+                    if (quick || ahead && !odd) image = Thumbnails.Cached(path, !large);
+                    if (image == null && !quick)
+                    {
+                        if (odd) image = Thumbnails.FromWindows(path);
+                        else
+                        {
+                            var frame = KeyFrame.Read(path);
+                            // Dysk skończył swoje: następny film może się już czytać, gdy ten się dekoduje
+                            lock (Lock) { Reading[disk]--; disk = null; Monitor.PulseAll(Lock); }
+                            image = Thumbnails.FromFrame(path, frame);
+                        }
+                    }
                     if (image != null) small = Shrink(image);
                 }
                 catch (Exception) { }   // dodatek do Eksploratora, który robi miniatury, może zawieść dowolnie
@@ -178,7 +192,8 @@ namespace DupeFinder
                 lock (Lock)
                 {
                     Making.Remove(path);
-                    if (!quick) { Reading[disk]--; if (!ahead) _urgent--; }
+                    if (disk != null) Reading[disk]--;
+                    if (!quick && !ahead) _urgent--;
                     if (far && small != null)
                     {
                         if (small != image) small.Dispose();
@@ -190,12 +205,18 @@ namespace DupeFinder
                         if (large || !quick && !ahead && image.Width >= 200) Large.Add(path, image);
                     }
                     else if (quick) Slow.AddLast(path);
+                    else if (!odd)
+                    {
+                        Odd.Add(path);
+                        if (!far) (ahead ? Near : Slow).AddLast(path);
+                        else if (Far.TryGetValue(ThumbStore.Disk(path), out var rest)) rest.Enqueue(path);
+                    }
                     else None.Add(path);
                     Update();
                     Monitor.PulseAll(Lock);
                     changed = _changed;
                 }
-                if (small != null || !quick) changed?.Invoke();
+                if (small != null || odd) changed?.Invoke();
             }
         }
 
