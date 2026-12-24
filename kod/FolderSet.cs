@@ -42,6 +42,7 @@ namespace DupeFinder
         /// <summary>
         /// Łączy grupy leżące w tych samych folderach. Zestaw, który mieści się w większym, dołącza do niego,
         /// ale zestawy tylko częściowo wspólne zostają osobno, bo inaczej pół dysku trafiłoby do jednego.
+        /// Kopie z jednego folderu też zostają osobno: ich okno pokazuje ten folder dwa razy, z kopiami po drugiej stronie.
         /// </summary>
         public static List<FolderSet> Build(List<DupeGroup> groups)
         {
@@ -58,7 +59,7 @@ namespace DupeFinder
             foreach (var s in sets.Values.OrderByDescending(s => s.Folders.Count).ThenByDescending(s => s.Groups.Count))
             {
                 FolderSet larger = null;
-                if (byFolder.TryGetValue(s.Folders[0], out var near))
+                if (s.Folders.Count > 1 && byFolder.TryGetValue(s.Folders[0], out var near))
                     larger = near.Where(o => s.Folders.All(f => o.Folders.Contains(f, StringComparer.OrdinalIgnoreCase))).OrderByDescending(o => o.Groups.Count).FirstOrDefault();
                 if (larger != null) { larger.Groups.AddRange(s.Groups); continue; }
                 result.Add(s);

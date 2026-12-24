@@ -141,7 +141,7 @@ namespace DupeFinder
         {
             if (cell == null)
             {
-                _info.Text = "Zielona: duplikat (przerywana: niesprawdzony). Pomarańczowa: tylko tutaj. Szara: kopia w innym zestawie. ×: do usunięcia.\n"
+                _info.Text = "Zielona: duplikat (przerywana: niesprawdzony). Pomarańczowa: tylko tutaj. Szara: kopia w innym zestawie. Niebieska: „Nie ruszaj”. ×: do usunięcia.\n"
                     + "Najedź na film, żeby zobaczyć jego kopie. Kliknij albo przeciągnij, żeby zaznaczyć. Dwuklik otwiera film.";
                 return;
             }
@@ -149,7 +149,7 @@ namespace DupeFinder
             var where = cell.Group == null ? "Tylko w tym folderze, zostaje." :
                 cell.Alone ? "Ma inną zawartość niż plik o tej samej nazwie w: " + string.Join(", ", cell.Group.Files.Where(o => o != f).Select(o => o.Folder).Distinct()) :
                 MainForm.StatusText(cell.Group, f) + ". Jest też w: " + _canvas.Where(cell);
-            _info.Text = $"{f.Name}   {MainForm.FormatSize(f.Size)}   {f.ModifiedLocal:yyyy-MM-dd HH:mm}   {(f.Marked ? "Do usunięcia." : "")}\n{where}";
+            _info.Text = $"{f.Name}   {MainForm.FormatSize(f.Size)}   {f.ModifiedLocal:yyyy-MM-dd HH:mm}   {(f.Marked ? "Do usunięcia." : f.Protected ? "Pod „Nie ruszaj”, zostaje." : "")}\n{where}";
         }
     }
 
@@ -158,7 +158,6 @@ namespace DupeFinder
     {
         public int[] Panes;                    // foldery, w których są; null: część „bez kopii”, w każdym folderze inna
         public bool Elsewhere;                 // kopie w innym zestawie
-        public bool Guarded;                   // kopie są pod „Nie ruszaj”, więc ich nie widać
         public int Films, Slots, Top;
         public int[] Hidden;                   // ile z tych filmów jest w danym folderze, ale pod „Nie ruszaj”
         public int[] Count;                    // dla części bez wspólnych filmów: ile w którym folderze
@@ -210,7 +209,9 @@ namespace DupeFinder
         int[] _hidden = new int[0];   // ile filmów „Nie ruszaj” pominięto w każdym folderze
         List<DupeGroup> _groups = new List<DupeGroup>();
         int _tile = 32, _version, _posted;
-        string _kept;            // wybrany folder, który zostaje
+        int _kept = -1;          // wybrany folder, który zostaje
+        List<string> _folders = new List<string>();   // folder każdego panelu
+        bool _split;             // kopie leżą w jednym folderze: pierwsze sztuki w A, reszta w B
         FolderCell _hover, _menuCell;
         int _hoverButton = -1;
 
@@ -235,7 +236,7 @@ namespace DupeFinder
             _menu.Items.Add("Otwórz film", null, (s, e) => _main.OpenFile(_menuCell.File));
             _menu.Items.Add("Pokaż w folderze", null, (s, e) => System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + _menuCell.File.Path + "\""));
             _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add("Nie ruszaj tego filmu (zniknie z okna)", null, (s, e) => _main.Protect(new[] { _menuCell.File }, true));
+            _menu.Items.Add("", null, (s, e) => _main.Protect(new[] { _menuCell.File }, !_menuCell.File.Protected));
         }
 
         public int TileHeight
@@ -265,18 +266,22 @@ namespace DupeFinder
             _hover = null;
             _lit.Clear();
             _anchor = null;
-            if (!same) _kept = null;
+            if (!same) _kept = -1;
             _panes = new List<List<FolderCell>>();
             _sections = new List<FolderSection>();
             _groups = new List<DupeGroup>();
             _outside = new List<DupeGroup>();
             if (!same) _singles = null;
+            _split = set != null && set.Folders.Count == 1;
+            _folders = set == null ? new List<string>() : _split ? new List<string> { set.Folders[0], set.Folders[0] } : set.Folders;
             if (set != null)
             {
                 var folders = new HashSet<string>(set.Folders, StringComparer.OrdinalIgnoreCase);
                 foreach (var g in all)
                 {
                     int inside = g.Files.Count(f => folders.Contains(f.Folder));
+                    // Kopie z samego jednego folderu mają własny zestaw
+                    if (!_split && inside > 1 && inside == g.Files.Count && g.Files.All(f => string.Equals(f.Folder, g.Files[0].Folder, StringComparison.OrdinalIgnoreCase))) continue;
                     if (inside > 1) _groups.Add(g); else if (inside == 1) _outside.Add(g);
                 }
                 Compose();
@@ -294,9 +299,9 @@ namespace DupeFinder
             _hover = _anchor = _from = null;
             _lit.Clear();
             _sections = new List<FolderSection>();
-            _panes = _set.Folders.Select(f => new List<FolderCell>()).ToList();
+            _panes = _folders.Select(f => new List<FolderCell>()).ToList();
             var pane = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            foreach (var f in _set.Folders) pane[f] = pane.Count;
+            for (int i = 0; i < _set.Folders.Count; i++) pane[_set.Folders[i]] = i;
 
             void Add(FolderSection section, int i, FileEntry file, DupeGroup group, int slot)
             {
@@ -305,22 +310,31 @@ namespace DupeFinder
             }
 
             var alone = new List<(FileEntry File, DupeGroup Group)>();
-            var shared = new List<(int[] Panes, DupeGroup Group, List<FileEntry> Files, List<int> Hidden)>();
+            var shared = new List<(int[] Panes, DupeGroup Group, List<(FileEntry File, int Pane)> Files, List<int> Hidden)>();
             var outside = new List<(FileEntry File, DupeGroup Group)>();
-            var guarded = new List<(FileEntry File, DupeGroup Group)>();
             _hidden = new int[_panes.Count];
             foreach (var g in _groups.Concat(_outside))
                 foreach (var same in SameContent(g))
                 {
                     var files = same.Where(f => pane.ContainsKey(f.Folder)).ToList();
-                    foreach (var f in files.Where(f => f.Protected)) _hidden[pane[f.Folder]]++;
-                    var hidden = files.Where(f => f.Protected).Select(f => pane[f.Folder]).Distinct().ToList();
-                    files.RemoveAll(f => f.Protected);
-                    if (files.Count == 0) continue;
+                    var seen = files.Where(f => !f.Protected).ToList();
+                    if (seen.Count == 0) { foreach (var f in files) _hidden[pane[f.Folder]]++; continue; }
+                    // Pliki „Nie ruszaj” widać tylko tam, gdzie bez nich film stałby sam, bez kopii obok
+                    int Sides(List<FileEntry> l) => _split ? Math.Min(2, l.Count) : l.Select(f => pane[f.Folder]).Distinct().Count();
+                    if (Sides(seen) > 1 || Sides(files) < 2)
+                    {
+                        foreach (var f in files.Where(f => f.Protected)) _hidden[pane[f.Folder]]++;
+                        files = seen;
+                    }
                     if (same.Count == 1) alone.Add((files[0], g));
-                    else if (files.Count == 1 && same.Any(f => f.Protected)) guarded.Add((files[0], g));
-                    else if (files.Count == 1) outside.Add((files[0], g));
-                    else shared.Add((files.Select(f => pane[f.Folder]).Distinct().OrderBy(i => i).ToArray(), g, files, hidden));
+                    else if (Sides(files) < 2 && same.Any(f => !pane.ContainsKey(f.Folder))) outside.AddRange(files.Select(f => (f, g)));
+                    else
+                    {
+                        var placed = _split ? files.OrderBy(f => f.Name.Length).ThenBy(f => f.Name, StringComparer.OrdinalIgnoreCase).Select((f, i) => (File: f, Pane: Math.Min(i, 1))).ToList()
+                            : files.Select(f => (File: f, Pane: pane[f.Folder])).ToList();
+                        var homes = placed.Select(x => x.Pane).Distinct().OrderBy(i => i).ToArray();
+                        shared.Add((homes, g, placed, same.Where(f => f.Protected && !files.Contains(f) && pane.ContainsKey(f.Folder)).Select(f => pane[f.Folder]).Distinct().ToList()));
+                    }
                 }
             var singles = new List<(FileEntry File, DupeGroup Group)>();
             foreach (var f in (_singles ?? new List<List<FileEntry>>()).SelectMany(l => l))
@@ -332,13 +346,13 @@ namespace DupeFinder
                 foreach (var x in part)
                     foreach (var i in x.Hidden) section.Hidden[i]++;
                 _sections.Add(section);
-                foreach (var x in part.OrderBy(x => x.Files[0].Name, StringComparer.CurrentCultureIgnoreCase))
+                foreach (var x in part.OrderBy(x => x.Files[0].File.Name, StringComparer.CurrentCultureIgnoreCase))
                 {
                     int start = section.Slots;
                     foreach (var i in x.Panes)
                     {
                         int slot = start;
-                        foreach (var f in x.Files.Where(f => pane[f.Folder] == i)) Add(section, i, f, x.Group, slot++);
+                        foreach (var f in x.Files.Where(f => f.Pane == i)) Add(section, i, f.File, x.Group, slot++);
                     }
                 }
             }
@@ -353,7 +367,6 @@ namespace DupeFinder
                 }
                 if (section.Slots > 0) _sections.Add(section);
             }
-            Own(new FolderSection { Guarded = true }, guarded);
             Own(new FolderSection { Elsewhere = true }, outside);
             Own(new FolderSection(), alone.Concat(singles));
         }
@@ -401,8 +414,9 @@ namespace DupeFinder
             else Touch();
         }
 
-        /// <summary>Gdzie są kopie: litera i ścieżka.</summary>
-        public string Where(FolderCell c) => string.Join(", ", c.Group.Files.Where(f => f != c.File).Select(f =>
+        /// <summary>Gdzie są kopie: litera i ścieżka, a w tym samym folderze nazwy.</summary>
+        public string Where(FolderCell c) => _split && c.Group.Files.All(f => string.Equals(f.Folder, c.File.Folder, StringComparison.OrdinalIgnoreCase))
+            ? "tym samym folderze jako " + string.Join(", ", c.Group.Files.Where(f => f != c.File).Select(f => f.Name)) : string.Join(", ", c.Group.Files.Where(f => f != c.File).Select(f =>
         {
             int i = _set.Folders.FindIndex(d => string.Equals(d, f.Folder, StringComparison.OrdinalIgnoreCase));
             return (i >= 0 ? Letter(i) + " " : "") + f.Folder;
@@ -410,7 +424,7 @@ namespace DupeFinder
 
         string SectionText(FolderSection s, int pane)
         {
-            if (s.Panes == null) return s.Count[pane] == 0 ? "" : (s.Elsewhere ? "Kopie w innym zestawie: " : s.Guarded ? "Ich kopie masz pod „Nie ruszaj”: " : "Tylko tutaj: ") + s.Count[pane].ToString("N0");
+            if (s.Panes == null) return s.Count[pane] == 0 ? "" : (s.Elsewhere ? "Kopie w innym zestawie: " : "Tylko tutaj: ") + s.Count[pane].ToString("N0");
             if (!s.Panes.Contains(pane)) return s.Hidden[pane] == 0 ? $"Są w {Letters(s.Panes)}, a tutaj nie: {s.Films:N0}" : $"Są w {Letters(s.Panes)}: {s.Films:N0}, tutaj pod „Nie ruszaj”: {s.Hidden[pane]:N0}";
             return (s.Panes.Length == 1 ? "Powtórzone w tym folderze: " : "Te same co w " + Letters(s.Panes.Where(i => i != pane)) + ": ") + s.Films.ToString("N0");
         }
@@ -755,7 +769,7 @@ namespace DupeFinder
                     if (text == "") continue;
                     bool here = s.Panes == null || s.Panes.Contains(i);
                     g.DrawLine(line, body.X, y + Unit(1), body.Right - Unit(4), y + Unit(1));
-                    TextRenderer.DrawText(g, text, Font, new Rectangle(body.X, y + Unit(3), body.Width, Title), !here || s.Elsewhere ? Dark.Muted : s.Panes == null && !s.Guarded ? Dark.Warning : CopyText,
+                    TextRenderer.DrawText(g, text, Font, new Rectangle(body.X, y + Unit(3), body.Width, Title), !here || s.Elsewhere ? Dark.Muted : s.Panes == null ? Dark.Warning : CopyText,
                         TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.PreserveGraphicsClipping);
                 }
             using (var letters = LetterFont())
@@ -815,7 +829,8 @@ namespace DupeFinder
                 }
                 g.SmoothingMode = SmoothingMode.Default;
             }
-            if (look.Alone) using (var pen = new Pen(Single, Unit(1))) Frame(g, pen, r);
+            if (c.File.Protected) using (var pen = new Pen(Stays, Unit(2))) Frame(g, pen, r);
+            else if (look.Alone) using (var pen = new Pen(Single, Unit(1))) Frame(g, pen, r);
             else if (c.Elsewhere) using (var pen = new Pen(Dark.Muted, 1) { DashStyle = DashStyle.Dash }) g.DrawRectangle(pen, r.X, r.Y, r.Width - 1, r.Height - 1);
             else using (var pen = new Pen(Copy, Unit(1)) { DashStyle = look.Unknown ? DashStyle.Dash : DashStyle.Solid }) Frame(g, pen, r);
             DrawLetters(g, c, r, letters);
@@ -851,12 +866,12 @@ namespace DupeFinder
 
         void DrawHeader(Graphics g, int i, Rectangle p)
         {
-            var folder = _set.Folders[i];
-            bool kept = _kept == folder;
+            var folder = _folders[i];
+            bool kept = _kept == i;
             var b = KeepButton(i);
             using (var fill = new SolidBrush(kept ? Color.FromArgb(38, 74, 130) : i == _hoverButton ? Dark.Accent : Dark.Band)) g.FillRectangle(fill, b);
             using (var line = new Pen(kept ? Stays : Dark.Line)) g.DrawRectangle(line, b);
-            TextRenderer.DrawText(g, kept ? "Ten zostaje" : "Zostaw ten folder", Font, b, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            TextRenderer.DrawText(g, _split ? kept ? "Te zostają" : "Zostaw te pliki" : kept ? "Ten zostaje" : "Zostaw ten folder", Font, b, Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
 
             int x = p.X + Unit(6), line1 = p.Y + Unit(6), icon = Unit(16);
             var letter = Letter(i);
@@ -865,14 +880,14 @@ namespace DupeFinder
                 TextRenderer.DrawText(g, letter, bold, new Point(x, line1 - Unit(2)), kept ? Stays : Tint(i));
                 x += TextRenderer.MeasureText(letter, bold).Width + Unit(2);
             }
-            var root = _set.Folders[i].Length > 2 ? _set.Folders[i].Substring(0, 3).ToUpperInvariant() : _set.Folders[i] + "\\";
+            var root = folder.Length > 2 ? folder.Substring(0, 3).ToUpperInvariant() : folder + "\\";
             DriveKinds.Draw(g, new Rectangle(x, line1, icon, icon), DriveKinds.Of(root));
             x += icon + Unit(5);
             TextRenderer.DrawText(g, folder, Font, Rectangle.FromLTRB(x, line1, b.X - Unit(6), line1 + Font.Height + Unit(2)), Dark.Text,
                 TextFormatFlags.PathEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.Left);
             int files = 0, marked = 0, single = 0;
             foreach (var c in _panes[i]) { files++; if (c.File.Marked) marked++; if (c.Alone) single++; }
-            TextRenderer.DrawText(g, $"Filmy: {files:N0}" + (marked > 0 ? $"   Do usunięcia: {marked:N0}" : "") + (single > 0 ? $"   Tylko tutaj: {single:N0}" : "") + (_hidden[i] > 0 ? $"   Ukryte: {_hidden[i]:N0}" : ""), Font,
+            TextRenderer.DrawText(g, (_split && i == 1 ? "Kopie z tego samego folderu: " : "Filmy: ") + files.ToString("N0") + (marked > 0 ? $"   Do usunięcia: {marked:N0}" : "") + (single > 0 ? $"   Tylko tutaj: {single:N0}" : "") + (_hidden[i] > 0 ? $"   Ukryte: {_hidden[i]:N0}" : ""), Font,
                 Rectangle.FromLTRB(p.X + Unit(6), line1 + Font.Height + Unit(6), b.X - Unit(6), p.Y + Header), Dark.Muted, TextFormatFlags.EndEllipsis | TextFormatFlags.Left);
         }
 
@@ -895,6 +910,7 @@ namespace DupeFinder
                 if (c == null) return;
                 _menuCell = c;
                 var item = _menu.Items[3];
+                item.Text = c.File.Protected ? "Zdejmij „Nie ruszaj”" : "Nie ruszaj tego filmu";
                 item.Enabled = c.Group != null && !_main.Locked;
                 _menu.Show(this, e.Location);
                 return;
@@ -902,7 +918,7 @@ namespace DupeFinder
             if (e.Button != MouseButtons.Left || _main.Locked) return;
             for (int i = 0; i < _panes.Count; i++)
                 if (KeepButton(i).Contains(e.Location)) { Keep(i); return; }
-            if (c?.Group == null) return;
+            if (c?.Group == null || c.File.Protected) return;
             bool shift = (ModifierKeys & Keys.Shift) != 0 && _anchor != null && _anchor.Pane == c.Pane;
             _from = shift ? _anchor : c;
             _value = shift ? _from.File.Marked : !c.File.Marked;
@@ -915,17 +931,25 @@ namespace DupeFinder
         /// <summary>Jeszcze jedno kliknięcie cofa.</summary>
         void Keep(int pane)
         {
-            var folder = _set.Folders[pane];
-            if (_kept == folder) { Clear(); return; }
-            FolderSet.Keep(_groups, _set.Folders, folder);
-            _kept = folder;
+            if (_kept == pane) { Clear(); return; }
+            if (_split) KeepSide(pane); else FolderSet.Keep(_groups, _set.Folders, _set.Folders[pane]);
+            _kept = pane;
             _main.MarksChanged();
+        }
+
+        /// <summary>Kopie w jednym folderze: zostają pliki z tego panelu, zaznacza ich kopie z drugiego.</summary>
+        void KeepSide(int pane)
+        {
+            var stays = _panes[pane].Where(c => c.Group != null).ToLookup(c => c.Group, c => c.File);
+            foreach (var c in _panes[pane]) c.File.Marked = false;
+            foreach (var c in _panes[1 - pane].Where(c => c.Group != null))
+                c.File.Marked = !c.Group.Uncertain && !c.File.Protected && stays[c.Group].Any(k => k.Problem == null && Engine.Compare(c.File, k) != Likeness.Different);
         }
 
         public void Clear()
         {
             foreach (var f in Files) f.Marked = false;
-            _kept = null;
+            _kept = -1;
             _main.MarksChanged();
         }
 
@@ -946,7 +970,7 @@ namespace DupeFinder
                 c.File.Marked = _value;
                 _swept.Add(c.File);
             }
-            if (_swept.Count > 0) _kept = null;
+            if (_swept.Count > 0) _kept = -1;
             _main.MarksChanged();
         }
 
@@ -978,7 +1002,7 @@ namespace DupeFinder
             }
             int button = Enumerable.Range(0, _panes.Count).Where(i => KeepButton(i).Contains(e.Location)).DefaultIfEmpty(-1).First();
             var c = CellAt(e.Location);
-            Cursor = button >= 0 || c?.Group != null ? Cursors.Hand : Cursors.Default;
+            Cursor = button >= 0 || c?.Group != null && !c.File.Protected ? Cursors.Hand : Cursors.Default;
             if (button != _hoverButton) { _hoverButton = button; TouchHeaders(); }
             Hover(c);
         }
